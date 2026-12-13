@@ -1,0 +1,41 @@
+name: Publish verified desktop release
+on:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check release files
+        run: |
+          set -eu
+          test "$GITHUB_REF_NAME" = "v$(jq -r .version manifest.json)"
+          test "$(jq -r .name manifest.json)" = NovelEditor.exe
+          test "$(jq -r .size manifest.json)" -eq "$(stat -c %s NovelEditor.exe)"
+          test "$(stat -c %s NovelEditor.exe)" -le 20000000
+          echo "$(jq -r .sha256 manifest.json)  NovelEditor.exe" | sha256sum --check
+          python3 - <<'PY'
+          from pathlib import Path
+          import base64
+          def integer(buf):
+              buf = buf.lstrip(b'\0') or b'\0'
+              if buf[0] >= 128: buf = b'\0' + buf
+              return bytes([2,len(buf)]) + buf
+          sig = Path('manifest.sig').read_bytes()
+          assert len(sig) == 64
+          data = integer(sig[:32]) + integer(sig[32:])
+          Path('signature.der').write_bytes(bytes([48,len(data)]) + data)
+          Path('public.der').write_bytes(base64.b64decode(Path('Publisher.txt').read_text()))
+          PY
+          openssl dgst -sha256 -keyform DER -verify public.der -signature signature.der manifest.json
+      - name: Publish Windows x64 package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Ветви $GITHUB_REF_NAME · Windows x64" --notes "Скачайте только NovelEditor.exe и откройте двойным щелчком. Для первой загрузки среды Microsoft может понадобиться интернет. Остальные файлы служат для проверки обновлений." NovelEditor.exe manifest.json manifest.sig
+
